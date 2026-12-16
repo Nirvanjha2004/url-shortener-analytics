@@ -10,14 +10,17 @@ See [`PRD.md`](./PRD.md) and [`architecture.png`](./architecture.png) for the fu
 .
 ├── cmd/
 │   ├── redirect-api/       # Link creation & sub-10ms redirect HTTP service
-│   └── analytics-worker/   # Async click ETL consumer (Phase 3)
+│   ├── analytics-worker/   # Async click ETL consumer (Phase 3)
+│   └── bench-cache/        # Before vs. after Redis cache-aside latency benchmark
 ├── internal/
+│   ├── cache/              # Redis Cache-Aside & negative caching
 │   ├── config/             # Environment configuration
-│   ├── handler/            # HTTP handlers & routing
+│   ├── handler/            # HTTP handlers, routing & IP rate-limit enforcement
 │   ├── idgen/              # Collision-free 64-bit Snowflake ID & Base62 encoder
 │   ├── model/              # Domain & API structs
+│   ├── ratelimit/          # Atomic Redis Lua fixed-window IP rate limiter
 │   ├── repository/         # PostgreSQL persistence (pgxpool)
-│   └── service/            # Link validation, creation & resolution logic
+│   └── service/            # Link validation, creation & cached resolution logic
 ├── migrations/             # PostgreSQL DDL scripts
 ├── infra/
 │   ├── terraform/          # AWS IaC modules (Phase 4)

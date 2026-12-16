@@ -5,27 +5,47 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
+	"net"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/model"
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/ratelimit"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/service"
 )
 
+// Option configures optional dependencies on LinkHandler.
+type Option func(*LinkHandler)
+
+// WithRateLimiter enables IP rate limiting on link creation.
+func WithRateLimiter(limiter ratelimit.Limiter) Option {
+	return func(h *LinkHandler) {
+		h.limiter = limiter
+	}
+}
+
 // LinkHandler exposes HTTP endpoints for creating and resolving short links.
 type LinkHandler struct {
-	svc    *service.LinkService
-	logger *slog.Logger
+	svc     *service.LinkService
+	limiter ratelimit.Limiter
+	logger  *slog.Logger
 }
 
 // NewLinkHandler creates a new LinkHandler.
-func NewLinkHandler(svc *service.LinkService, logger *slog.Logger) *LinkHandler {
+func NewLinkHandler(svc *service.LinkService, logger *slog.Logger, opts ...Option) *LinkHandler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &LinkHandler{svc: svc, logger: logger}
+	h := &LinkHandler{svc: svc, logger: logger}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
 }
 
-// Routes registers all Phase 1 HTTP routes on a ServeMux.
+// Routes registers HTTP routes on a ServeMux.
 func (h *LinkHandler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.handleHealthz)
@@ -37,16 +57,39 @@ func (h *LinkHandler) Routes() http.Handler {
 func (h *LinkHandler) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if err := h.svc.HealthCheck(r.Context()); err != nil {
 		h.logger.Error("health check failed", "error", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"status": "unhealthy",
-			"error":  "database unreachable",
+			"error":  err.Error(),
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"cache":  h.svc.CacheStats(),
+	})
 }
 
 func (h *LinkHandler) handleCreateLink(w http.ResponseWriter, r *http.Request) {
+	if h.limiter != nil {
+		clientIP := extractClientIP(r)
+		res, err := h.limiter.Allow(r.Context(), clientIP)
+		if err != nil {
+			h.logger.Warn("rate limiter error; failing open", "ip", clientIP, "error", err)
+		} else {
+			w.Header().Set("X-RateLimit-Limit", strconv.Itoa(res.Limit))
+			w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(res.Remaining))
+			if !res.Allowed {
+				retrySec := int(math.Ceil(res.RetryAfter.Seconds()))
+				if retrySec < 1 {
+					retrySec = 1
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+				writeError(w, http.StatusTooManyRequests, "rate limit exceeded; please retry later")
+				return
+			}
+		}
+	}
+
 	// Limit request body to 16 KB to guard against oversized payloads.
 	body := http.MaxBytesReader(w, r.Body, 16*1024)
 	defer body.Close()
@@ -101,6 +144,23 @@ func (h *LinkHandler) handleRedirect(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Location", longURL)
 	w.WriteHeader(http.StatusFound)
+}
+
+func extractClientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		if ip := strings.TrimSpace(parts[0]); ip != "" {
+			return ip
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -11,10 +11,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/cache"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/config"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/handler"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/idgen"
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/ratelimit"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/repository"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/service"
 )
@@ -49,14 +52,39 @@ func main() {
 		os.Exit(1)
 	}
 
+	rdb := redis.NewClient(&redis.Options{
+		Addr:     cfg.RedisAddr,
+		Password: cfg.RedisPassword,
+		PoolSize: 64,
+	})
+	defer rdb.Close()
+
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		logger.Error("Redis ping failed", "addr", cfg.RedisAddr, "error", err)
+		os.Exit(1)
+	}
+
+	linkCache := cache.NewRedisLinkCache(rdb)
+	limiter := ratelimit.NewRedisLimiter(rdb, "rl:create:", cfg.RateLimitRequests, cfg.RateLimitWindow)
+
 	snowflake, err := idgen.NewSnowflake(cfg.NodeID)
 	if err != nil {
 		logger.Error("failed to initialize Snowflake ID generator", "error", err)
 		os.Exit(1)
 	}
 
-	linkSvc := service.NewLinkService(repo, snowflake, cfg.BaseURL)
-	linkHandler := handler.NewLinkHandler(linkSvc, logger)
+	linkSvc := service.NewLinkService(
+		repo,
+		snowflake,
+		cfg.BaseURL,
+		service.WithCache(linkCache, cfg.CacheTTL, cfg.NegativeCacheTTL),
+		service.WithLogger(logger),
+	)
+	linkHandler := handler.NewLinkHandler(
+		linkSvc,
+		logger,
+		handler.WithRateLimiter(limiter),
+	)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -69,7 +97,15 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("redirect-api listening", "addr", srv.Addr, "base_url", cfg.BaseURL, "node_id", cfg.NodeID)
+		logger.Info("redirect-api listening",
+			"addr", srv.Addr,
+			"base_url", cfg.BaseURL,
+			"node_id", cfg.NodeID,
+			"redis_addr", cfg.RedisAddr,
+			"cache_ttl", cfg.CacheTTL.String(),
+			"negative_cache_ttl", cfg.NegativeCacheTTL.String(),
+			"rate_limit", cfg.RateLimitRequests,
+		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
