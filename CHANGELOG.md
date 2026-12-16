@@ -2,6 +2,11 @@
 
 All notable milestones, architectural additions, and bug/environment fixes are documented here.
 
+## Phase 4 — Cloud Infrastructure Automation (Terraform + Ansible)
+- Added modular AWS Terraform stack under `infra/terraform/` (`modules/vpc`, `modules/s3` with AES-256 encryption + Glacier lifecycle rule, `modules/compute` with IMDSv2 hop-limit 2 and least-privilege S3 write IAM instance profile on `t3.medium`).
+- Added Ansible playbook `infra/ansible/bootstrap-k3s.yml` to install Docker, K3s Kubernetes, and configure kubeconfig on the EC2 node.
+- Added TDD infrastructure validation suite (`infra/infra_test.go`) verifying module structure, least-privilege IAM, S3 security/lifecycle rules, and Ansible YAML validity.
+
 ## Phase 3 — Async Click Analytics Data Pipeline
 - Added non-blocking buffered click event emitter (`internal/analytics/emitter.go`) flushing batches to Redis Streams (`clicks_stream`) with 0ms added redirect wait.
 - Implemented `analytics-worker` (`cmd/analytics-worker/main.go`) reading via Redis Consumer Groups (`XREADGROUP`), aggregating up to 500 events / 5s into PostgreSQL `click_stats_hourly` (`unnest` bulk `ON CONFLICT DO UPDATE`), and archiving gzipped `.jsonl.gz` batches to date/hour-partitioned S3/MinIO paths (`clicks/dt=YYYY-MM-DD/hour=HH/batch_<id>.jsonl.gz`).
