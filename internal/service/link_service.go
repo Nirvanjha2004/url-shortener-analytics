@@ -13,6 +13,7 @@ import (
 
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/cache"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/idgen"
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/metrics"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/model"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/repository"
 )
@@ -63,6 +64,13 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
+// WithMetrics attaches a Prometheus metrics registry to LinkService.
+func WithMetrics(reg *metrics.Registry) Option {
+	return func(s *LinkService) {
+		s.metrics = reg
+	}
+}
+
 // LinkService coordinates link creation and resolution.
 type LinkService struct {
 	repo             repository.LinkRepository
@@ -72,6 +80,7 @@ type LinkService struct {
 	idGen            *idgen.Snowflake
 	baseURL          string
 	logger           *slog.Logger
+	metrics          *metrics.Registry
 	nowFunc          func() time.Time
 
 	cacheHits         atomic.Int64
@@ -176,13 +185,16 @@ func (s *LinkService) ResolveLink(ctx context.Context, shortCode string) (string
 			switch status {
 			case cache.StatusHit:
 				s.cacheHits.Add(1)
+				s.metrics.IncCacheHit("positive")
 				return cachedURL, nil
 			case cache.StatusNegativeHit:
 				s.cacheNegativeHits.Add(1)
+				s.metrics.IncCacheHit("negative")
 				return "", ErrLinkNotFound
 			}
 		}
 		s.cacheMisses.Add(1)
+		s.metrics.IncCacheMiss()
 	}
 
 	link, err := s.repo.GetByShortCode(ctx, shortCode)

@@ -1,0 +1,144 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+
+env:
+  REGISTRY: ghcr.io
+  REDIRECT_IMAGE: ghcr.io/${{ github.repository_owner }}/url-shortener-redirect-api
+  WORKER_IMAGE: ghcr.io/${{ github.repository_owner }}/url-shortener-analytics-worker
+
+jobs:
+  test-and-lint:
+    name: Go Test, Race Check & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - name: Run unit tests with race detector
+        run: go test -race -v ./...
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: v1.62
+
+      - name: Validate Terraform formatting
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Check Terraform fmt and validate
+        working-directory: infra/terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false
+          terraform validate
+
+  build-scan-push:
+    name: Build, Trivy Scan & Push Containers
+    needs: test-and-lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build redirect-api Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.redirect-api
+          load: true
+          tags: ${{ env.REDIRECT_IMAGE }}:${{ github.sha }}
+
+      - name: Build analytics-worker Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.analytics-worker
+          load: true
+          tags: ${{ env.WORKER_IMAGE }}:${{ github.sha }}
+
+      - name: Scan redirect-api image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.REDIRECT_IMAGE }}:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Scan analytics-worker image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.WORKER_IMAGE }}:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Push images to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker tag ${{ env.REDIRECT_IMAGE }}:${{ github.sha }} ${{ env.REDIRECT_IMAGE }}:latest
+          docker tag ${{ env.WORKER_IMAGE }}:${{ github.sha }} ${{ env.WORKER_IMAGE }}:latest
+          docker push ${{ env.REDIRECT_IMAGE }}:${{ github.sha }}
+          docker push ${{ env.REDIRECT_IMAGE }}:latest
+          docker push ${{ env.WORKER_IMAGE }}:${{ github.sha }}
+          docker push ${{ env.WORKER_IMAGE }}:latest
+
+  deploy-k3s:
+    name: Zero-Downtime K3s Rolling Update
+    needs: build-scan-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.KUBECONFIG_B64 != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBECONFIG_B64 }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Apply Kubernetes manifests & roll out new images
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/configmap.yaml
+          kubectl apply -f k8s/redirect-api-deployment.yaml
+          kubectl apply -f k8s/redirect-api-service.yaml
+          kubectl apply -f k8s/redirect-api-hpa.yaml
+          kubectl apply -f k8s/analytics-worker-deployment.yaml
+          kubectl apply -f k8s/analytics-worker-service.yaml
+          kubectl apply -f k8s/ingress.yaml
+          kubectl -n url-shortener set image deployment/redirect-api redirect-api=${{ env.REDIRECT_IMAGE }}:${{ github.sha }}
+          kubectl -n url-shortener set image deployment/analytics-worker analytics-worker=${{ env.WORKER_IMAGE }}:${{ github.sha }}
+          kubectl rollout status -n url-shortener deployment/redirect-api --timeout=120s
+          kubectl rollout status -n url-shortener deployment/analytics-worker --timeout=120s

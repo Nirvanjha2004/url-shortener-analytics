@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: url-shortener-config
+  namespace: url-shortener
+data:
+  PORT: "8080"
+  WORKER_METRICS_PORT: "9091"
+  BASE_URL: "https://sho.rt"
+  NODE_ID: "1"
+  REDIS_ADDR: "redis:6379"
+  CACHE_TTL_SECONDS: "86400"
+  NEGATIVE_CACHE_TTL_SECONDS: "300"
+  RATE_LIMIT_REQUESTS: "60"
+  RATE_LIMIT_WINDOW_SECONDS: "60"
+  REDIS_STREAM_KEY: "clicks_stream"
+  REDIS_CONSUMER_GROUP: "analytics_workers"
+  ETL_BATCH_SIZE: "500"
+  ETL_FLUSH_INTERVAL_SECONDS: "5"
+  S3_ENDPOINT: ""
+  S3_REGION: "ap-south-1"
+  S3_BUCKET: "url-shortener-analytics-lake"

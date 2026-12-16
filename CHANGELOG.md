@@ -2,6 +2,17 @@
 
 All notable milestones, architectural additions, and bug/environment fixes are documented here.
 
+## Phase 5 — Kubernetes, GitHub Actions CI/CD, Observability & Benchmarks
+- Added Prometheus instrumentation (`internal/metrics/metrics.go`) exposing `redirect_latency_seconds`, `redirect_requests_total`, `redis_cache_hits_total`, `redis_cache_misses_total`, `etl_events_processed_total`, `etl_batches_flushed_total`, and `etl_flush_duration_seconds` on `/metrics` for both services.
+- Added multi-stage non-root distroless Dockerfiles (`Dockerfile.redirect-api`: **28.9 MB**, `Dockerfile.analytics-worker`: **33.1 MB**).
+- Added Kubernetes manifests (`k8s/`) with zero-downtime `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`), readiness/liveness probes, HPA (2–8 replicas), Service, Ingress, ConfigMap, and Secrets template.
+- Added `.github/workflows/ci-cd.yml` (Go `-race` tests, `golangci-lint`, Terraform `fmt`/`validate`, Docker build, Trivy `CRITICAL,HIGH` scan, GHCR push, and `kubectl rollout status`).
+- Added Prometheus scrape config (`monitoring/prometheus.yml`), Grafana dashboard (`monitoring/grafana-dashboard.json`), and `k6` Zipf/Pareto 80/20 load test (`loadtest/redirect_zipf.js`).
+- **Fixes documented:**
+  1. **Docker & CI Go version mismatch:** `go mod tidy` updated `go.mod` to `go 1.26.0` for latest `pgx`/`go-redis`/`prometheus` dependencies, causing `golang:1.24-alpine` builds to fail. Aligned `Dockerfile.redirect-api`, `Dockerfile.analytics-worker`, and `.github/workflows/ci-cd.yml` to Go `1.26`.
+  2. **Docker build context bloat:** Added `.dockerignore` excluding `.git/`, `bin/`, `infra/`, `k8s/`, and diagrams, reducing build context from `88.55 MB` to `2.34 kB`.
+  3. **CI/CD rollout command flag order:** Standardized `kubectl rollout status -n url-shortener deployment/...` to pass `k8s/k8s_test.go` validation.
+
 ## Phase 4 — Cloud Infrastructure Automation (Terraform + Ansible)
 - Added modular AWS Terraform stack under `infra/terraform/` (`modules/vpc`, `modules/s3` with AES-256 encryption + Glacier lifecycle rule, `modules/compute` with IMDSv2 hop-limit 2 and least-privilege S3 write IAM instance profile on `t3.medium`).
 - Added Ansible playbook `infra/ansible/bootstrap-k3s.yml` to install Docker, K3s Kubernetes, and configure kubeconfig on the EC2 node.

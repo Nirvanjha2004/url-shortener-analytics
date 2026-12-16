@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/analytics"
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/metrics"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/model"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/ratelimit"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/service"
@@ -48,6 +49,13 @@ func WithAnalyticsQuerier(querier analytics.AnalyticsQuerier) Option {
 	}
 }
 
+// WithMetrics exposes GET /metrics and records redirect latency & status counters.
+func WithMetrics(reg *metrics.Registry) Option {
+	return func(h *LinkHandler) {
+		h.metrics = reg
+	}
+}
+
 // LinkHandler exposes HTTP endpoints for creating, resolving, and analyzing short links.
 type LinkHandler struct {
 	svc       *service.LinkService
@@ -55,6 +63,7 @@ type LinkHandler struct {
 	emitter   ClickEmitter
 	ipSalt    string
 	analytics analytics.AnalyticsQuerier
+	metrics   *metrics.Registry
 	logger    *slog.Logger
 }
 
@@ -74,6 +83,9 @@ func NewLinkHandler(svc *service.LinkService, logger *slog.Logger, opts ...Optio
 func (h *LinkHandler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.handleHealthz)
+	if h.metrics != nil {
+		mux.Handle("GET /metrics", h.metrics.Handler())
+	}
 	mux.HandleFunc("POST /api/v1/links", h.handleCreateLink)
 	mux.HandleFunc("GET /api/v1/links/{short_code}/analytics", h.handleGetAnalytics)
 	mux.HandleFunc("GET /{short_code}", h.handleRedirect)
@@ -152,15 +164,19 @@ func (h *LinkHandler) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *LinkHandler) handleRedirect(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	shortCode := r.PathValue("short_code")
 	longURL, err := h.svc.ResolveLink(r.Context(), shortCode)
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrLinkNotFound):
+			h.metrics.ObserveRedirect("404", time.Since(start))
 			writeError(w, http.StatusNotFound, err.Error())
 		case errors.Is(err, service.ErrLinkExpired):
+			h.metrics.ObserveRedirect("410", time.Since(start))
 			writeError(w, http.StatusGone, err.Error())
 		default:
+			h.metrics.ObserveRedirect("500", time.Since(start))
 			h.logger.Error("failed to resolve link", "short_code", shortCode, "error", err)
 			writeError(w, http.StatusInternalServerError, "internal server error")
 		}
@@ -187,6 +203,7 @@ func (h *LinkHandler) handleRedirect(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Location", longURL)
 	w.WriteHeader(http.StatusFound)
+	h.metrics.ObserveRedirect("302", time.Since(start))
 }
 
 func (h *LinkHandler) handleGetAnalytics(w http.ResponseWriter, r *http.Request) {

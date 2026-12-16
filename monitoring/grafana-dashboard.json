@@ -1,0 +1,45 @@
+{
+  "title": "URL Shortener & Click Analytics Platform",
+  "uid": "url-shortener-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Redirect RPS",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        { "expr": "sum(rate(redirect_requests_total[1m]))", "legendFormat": "Total RPS" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Redirect p95 Latency (ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum(rate(redirect_latency_seconds_bucket[1m])) by (le)) * 1000", "legendFormat": "p95 (ms)" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "gauge",
+      "title": "Redis Cache-Hit Ratio (%)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        { "expr": "(sum(redis_cache_hits_total) / (sum(redis_cache_hits_total) + redis_cache_misses_total)) * 100", "legendFormat": "Hit %" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "ETL Click Events Processed / min",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        { "expr": "rate(etl_events_processed_total[1m]) * 60", "legendFormat": "Events/min" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+
+scrape_configs:
+  - job_name: "redirect-api"
+    static_configs:
+      - targets: ["redirect-api:8080"]
+    metrics_path: /metrics
+
+  - job_name: "analytics-worker"
+    static_configs:
+      - targets: ["analytics-worker:9091"]
+    metrics_path: /metrics

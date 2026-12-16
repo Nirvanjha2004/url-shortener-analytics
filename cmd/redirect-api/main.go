@@ -18,6 +18,7 @@ import (
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/config"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/handler"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/idgen"
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/metrics"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/ratelimit"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/repository"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/service"
@@ -79,12 +80,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	metricsReg := metrics.NewRegistry()
+
 	linkSvc := service.NewLinkService(
 		repo,
 		snowflake,
 		cfg.BaseURL,
 		service.WithCache(linkCache, cfg.CacheTTL, cfg.NegativeCacheTTL),
 		service.WithLogger(logger),
+		service.WithMetrics(metricsReg),
 	)
 	linkHandler := handler.NewLinkHandler(
 		linkSvc,
@@ -92,6 +96,7 @@ func main() {
 		handler.WithRateLimiter(limiter),
 		handler.WithClickEmitter(clickEmitter, cfg.IPHashSalt),
 		handler.WithAnalyticsQuerier(statsRepo),
+		handler.WithMetrics(metricsReg),
 	)
 
 	srv := &http.Server{

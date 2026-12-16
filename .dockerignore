@@ -1,0 +1,11 @@
+.git
+bin
+infra
+k8s
+loadtest
+monitoring
+*.png
+*.excalidraw
+*.md
+.env
+.env.*
