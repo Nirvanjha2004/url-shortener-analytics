@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/analytics"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/idgen"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/model"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/ratelimit"
@@ -133,5 +134,94 @@ func TestCreateLinkRateLimit(t *testing.T) {
 				t.Fatal("expected Retry-After header on 429")
 			}
 		}
+	}
+}
+
+type stubAnalyticsQuerier struct {
+	resp *analytics.AnalyticsResponse
+}
+
+func (s *stubAnalyticsQuerier) GetLinkAnalytics(_ context.Context, shortCode string, _, _ time.Time) (*analytics.AnalyticsResponse, error) {
+	cp := *s.resp
+	cp.ShortCode = shortCode
+	return &cp, nil
+}
+
+type stubClickEmitter struct {
+	events []analytics.ClickEvent
+}
+
+func (s *stubClickEmitter) Emit(ev analytics.ClickEvent) bool {
+	s.events = append(s.events, ev)
+	return true
+}
+
+func TestAnalyticsEndpointAndRedirectClickEmission(t *testing.T) {
+	repo := &stubRepo{store: make(map[string]*model.Link)}
+	gen, _ := idgen.NewSnowflake(1)
+	svc := service.NewLinkService(repo, gen, "http://localhost:8080")
+
+	emitter := &stubClickEmitter{}
+	querier := &stubAnalyticsQuerier{
+		resp: &analytics.AnalyticsResponse{
+			TotalClicks:  42,
+			ByDevice:     map[string]int64{"mobile": 30, "desktop": 12},
+			TopReferrers: map[string]int64{"linkedin.com": 25, "direct": 17},
+			HourlySeries: []analytics.HourlyPoint{
+				{Hour: time.Date(2026, 12, 16, 17, 0, 0, 0, time.UTC), Clicks: 42},
+			},
+		},
+	}
+
+	h := NewLinkHandler(svc, nil,
+		WithClickEmitter(emitter, "test-salt"),
+		WithAnalyticsQuerier(querier),
+	).Routes()
+
+	// Create link and trigger redirect -> should emit 1 click event
+	created, err := svc.CreateLink(context.Background(), model.CreateLinkRequest{
+		LongURL:     "https://example.com/analytics-test",
+		CustomAlias: "anl123",
+	})
+	if err != nil {
+		t.Fatalf("CreateLink: %v", err)
+	}
+
+	redirReq := httptest.NewRequest(http.MethodGet, "/"+created.ShortCode, nil)
+	redirReq.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Mobile Safari")
+	redirReq.Header.Set("Referer", "https://www.linkedin.com/feed")
+	redirReq.RemoteAddr = "198.51.100.7:12345"
+	redirRec := httptest.NewRecorder()
+	h.ServeHTTP(redirRec, redirReq)
+
+	if redirRec.Code != http.StatusFound {
+		t.Fatalf("expected 302, got %d", redirRec.Code)
+	}
+	if len(emitter.events) != 1 || emitter.events[0].ShortCode != "anl123" {
+		t.Fatalf("expected 1 emitted click event for anl123, got %+v", emitter.events)
+	}
+
+	// GET /api/v1/links/anl123/analytics
+	anlReq := httptest.NewRequest(http.MethodGet, "/api/v1/links/anl123/analytics?from=2026-12-01&to=2026-12-16", nil)
+	anlRec := httptest.NewRecorder()
+	h.ServeHTTP(anlRec, anlReq)
+
+	if anlRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", anlRec.Code, anlRec.Body.String())
+	}
+	var got analytics.AnalyticsResponse
+	if err := json.Unmarshal(anlRec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal analytics: %v", err)
+	}
+	if got.TotalClicks != 42 || got.ByDevice["mobile"] != 30 {
+		t.Fatalf("unexpected analytics payload: %+v", got)
+	}
+
+	// Invalid date query param -> 400 Bad Request
+	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/links/anl123/analytics?from=not-a-date", nil)
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for bad date, got %d", badRec.Code)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/analytics"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/cache"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/config"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/handler"
@@ -67,6 +68,11 @@ func main() {
 	linkCache := cache.NewRedisLinkCache(rdb)
 	limiter := ratelimit.NewRedisLimiter(rdb, "rl:create:", cfg.RateLimitRequests, cfg.RateLimitWindow)
 
+	// Non-blocking async click stream emitter
+	streamWriter := analytics.NewRedisStreamWriter(rdb, cfg.StreamKey, 100000)
+	clickEmitter := analytics.NewBufferedEmitter(streamWriter, 8192, 100, 200*time.Millisecond, logger)
+	statsRepo := analytics.NewPostgresStatsRepository(pool)
+
 	snowflake, err := idgen.NewSnowflake(cfg.NodeID)
 	if err != nil {
 		logger.Error("failed to initialize Snowflake ID generator", "error", err)
@@ -84,6 +90,8 @@ func main() {
 		linkSvc,
 		logger,
 		handler.WithRateLimiter(limiter),
+		handler.WithClickEmitter(clickEmitter, cfg.IPHashSalt),
+		handler.WithAnalyticsQuerier(statsRepo),
 	)
 
 	srv := &http.Server{
@@ -102,9 +110,7 @@ func main() {
 			"base_url", cfg.BaseURL,
 			"node_id", cfg.NodeID,
 			"redis_addr", cfg.RedisAddr,
-			"cache_ttl", cfg.CacheTTL.String(),
-			"negative_cache_ttl", cfg.NegativeCacheTTL.String(),
-			"rate_limit", cfg.RateLimitRequests,
+			"stream_key", cfg.StreamKey,
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
@@ -118,8 +124,10 @@ func main() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
-			logger.Error("graceful shutdown failed", "error", err)
-			os.Exit(1)
+			logger.Error("HTTP server shutdown failed", "error", err)
+		}
+		if err := clickEmitter.Close(shutdownCtx); err != nil {
+			logger.Error("click emitter drain failed", "error", err)
 		}
 		logger.Info("redirect-api stopped cleanly")
 	case err := <-errCh:

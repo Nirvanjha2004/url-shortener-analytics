@@ -10,11 +10,18 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/analytics"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/model"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/ratelimit"
 	"github.com/Nirvanjha2004/url-shortener-analytics/internal/service"
 )
+
+// ClickEmitter enqueues click events asynchronously without blocking redirects.
+type ClickEmitter interface {
+	Emit(ev analytics.ClickEvent) bool
+}
 
 // Option configures optional dependencies on LinkHandler.
 type Option func(*LinkHandler)
@@ -26,11 +33,29 @@ func WithRateLimiter(limiter ratelimit.Limiter) Option {
 	}
 }
 
-// LinkHandler exposes HTTP endpoints for creating and resolving short links.
+// WithClickEmitter enables non-blocking async click analytics emission on redirects.
+func WithClickEmitter(emitter ClickEmitter, ipSalt string) Option {
+	return func(h *LinkHandler) {
+		h.emitter = emitter
+		h.ipSalt = ipSalt
+	}
+}
+
+// WithAnalyticsQuerier enables the GET /api/v1/links/{short_code}/analytics endpoint.
+func WithAnalyticsQuerier(querier analytics.AnalyticsQuerier) Option {
+	return func(h *LinkHandler) {
+		h.analytics = querier
+	}
+}
+
+// LinkHandler exposes HTTP endpoints for creating, resolving, and analyzing short links.
 type LinkHandler struct {
-	svc     *service.LinkService
-	limiter ratelimit.Limiter
-	logger  *slog.Logger
+	svc       *service.LinkService
+	limiter   ratelimit.Limiter
+	emitter   ClickEmitter
+	ipSalt    string
+	analytics analytics.AnalyticsQuerier
+	logger    *slog.Logger
 }
 
 // NewLinkHandler creates a new LinkHandler.
@@ -50,6 +75,7 @@ func (h *LinkHandler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.handleHealthz)
 	mux.HandleFunc("POST /api/v1/links", h.handleCreateLink)
+	mux.HandleFunc("GET /api/v1/links/{short_code}/analytics", h.handleGetAnalytics)
 	mux.HandleFunc("GET /{short_code}", h.handleRedirect)
 	return mux
 }
@@ -90,7 +116,6 @@ func (h *LinkHandler) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Limit request body to 16 KB to guard against oversized payloads.
 	body := http.MaxBytesReader(w, r.Body, 16*1024)
 	defer body.Close()
 
@@ -142,8 +167,77 @@ func (h *LinkHandler) handleRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.emitter != nil {
+		country := strings.TrimSpace(r.Header.Get("CF-IPCountry"))
+		if country == "" {
+			country = strings.TrimSpace(r.Header.Get("X-Country-Code"))
+		}
+		if country == "" {
+			country = "XX"
+		}
+		h.emitter.Emit(analytics.ClickEvent{
+			ShortCode:   shortCode,
+			Timestamp:   time.Now().UTC(),
+			UserAgent:   r.UserAgent(),
+			Referrer:    r.Referer(),
+			HashedIP:    analytics.HashIP(extractClientIP(r), h.ipSalt),
+			CountryCode: strings.ToUpper(country),
+		})
+	}
+
 	w.Header().Set("Location", longURL)
 	w.WriteHeader(http.StatusFound)
+}
+
+func (h *LinkHandler) handleGetAnalytics(w http.ResponseWriter, r *http.Request) {
+	if h.analytics == nil {
+		writeError(w, http.StatusServiceUnavailable, "analytics service not configured")
+		return
+	}
+
+	shortCode := r.PathValue("short_code")
+	now := time.Now().UTC()
+	from := now.Add(-30 * 24 * time.Hour).Truncate(time.Hour)
+	to := now.Add(time.Hour)
+
+	if fromStr := strings.TrimSpace(r.URL.Query().Get("from")); fromStr != "" {
+		parsed, err := parseDateParam(fromStr, false)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid 'from' date; expected YYYY-MM-DD or RFC3339")
+			return
+		}
+		from = parsed
+	}
+	if toStr := strings.TrimSpace(r.URL.Query().Get("to")); toStr != "" {
+		parsed, err := parseDateParam(toStr, true)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid 'to' date; expected YYYY-MM-DD or RFC3339")
+			return
+		}
+		to = parsed
+	}
+
+	resp, err := h.analytics.GetLinkAnalytics(r.Context(), shortCode, from, to)
+	if err != nil {
+		h.logger.Error("failed to query link analytics", "short_code", shortCode, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func parseDateParam(val string, endOfDay bool) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, val); err == nil {
+		return t.UTC(), nil
+	}
+	if t, err := time.Parse("2006-01-02", val); err == nil {
+		if endOfDay {
+			return t.UTC().Add(24*time.Hour - time.Nanosecond), nil
+		}
+		return t.UTC(), nil
+	}
+	return time.Time{}, errors.New("invalid date format")
 }
 
 func extractClientIP(r *http.Request) string {
