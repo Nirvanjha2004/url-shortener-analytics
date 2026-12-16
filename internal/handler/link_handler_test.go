@@ -1,0 +1,88 @@
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/idgen"
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/model"
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/repository"
+	"github.com/Nirvanjha2004/url-shortener-analytics/internal/service"
+)
+
+type stubRepo struct {
+	store map[string]*model.Link
+}
+
+func (s *stubRepo) Create(_ context.Context, link *model.Link) error {
+	if _, exists := s.store[link.ShortCode]; exists {
+		return repository.ErrDuplicateAlias
+	}
+	cp := *link
+	s.store[link.ShortCode] = &cp
+	return nil
+}
+
+func (s *stubRepo) GetByShortCode(_ context.Context, shortCode string) (*model.Link, error) {
+	l, ok := s.store[shortCode]
+	if !ok {
+		return nil, repository.ErrNotFound
+	}
+	cp := *l
+	return &cp, nil
+}
+
+func (s *stubRepo) Ping(_ context.Context) error { return nil }
+
+func TestCreateAndRedirectHandlers(t *testing.T) {
+	repo := &stubRepo{store: make(map[string]*model.Link)}
+	gen, err := idgen.NewSnowflake(1)
+	if err != nil {
+		t.Fatalf("NewSnowflake: %v", err)
+	}
+	svc := service.NewLinkService(repo, gen, "http://localhost:8080")
+	h := NewLinkHandler(svc, nil).Routes()
+
+	// 1. POST /api/v1/links
+	body := bytes.NewBufferString(`{"long_url":"https://golang.org/doc/","expires_in_hours":48}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var created model.CreateLinkResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if created.ShortCode == "" {
+		t.Fatal("expected non-empty short_code")
+	}
+
+	// 2. GET /{short_code} -> 302 Found
+	getReq := httptest.NewRequest(http.MethodGet, "/"+created.ShortCode, nil)
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+
+	if getRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 Found, got %d", getRec.Code)
+	}
+	if loc := getRec.Header().Get("Location"); loc != "https://golang.org/doc/" {
+		t.Fatalf("expected Location https://golang.org/doc/, got %q", loc)
+	}
+
+	// 3. GET unknown code -> 404 Not Found
+	missReq := httptest.NewRequest(http.MethodGet, "/doesNotExist", nil)
+	missRec := httptest.NewRecorder()
+	h.ServeHTTP(missRec, missReq)
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 Not Found, got %d", missRec.Code)
+	}
+}
