@@ -2,7 +2,7 @@
 
 A production-style **Go microservices** URL shortener and **async click analytics data pipeline** backed by **PostgreSQL**, **Redis (Cache-Aside + Streams + Lua Rate Limiting)**, **AWS S3 / MinIO**, **Terraform**, **Ansible**, **Kubernetes (K3s)**, **Prometheus/Grafana**, and **GitHub Actions CI/CD**.
 
-See [`PRD.md`](./PRD.md), [`architecture.png`](./architecture.png), and [`CHANGELOG.md`](./CHANGELOG.md) for the full design and engineering log.
+See [`PRD.md`](./PRD.md), [`architecture.png`](./architecture.png), [`docs/METRICS.md`](./docs/METRICS.md), and [`CHANGELOG.md`](./CHANGELOG.md) for the full design, Prometheus metrics catalog, and engineering log.
 
 ![Architecture Preview](./architecture.png)
 
@@ -18,6 +18,8 @@ See [`PRD.md`](./PRD.md), [`architecture.png`](./architecture.png), and [`CHANGE
 | **ETL Accuracy & S3 Archival** | **2,000 / 2,000** clicks aggregated + **4 `.jsonl.gz`** files archived in `<1s` | Verified via `GET /api/v1/links/{code}/analytics` and MinIO `s3://.../clicks/dt=.../hour=.../` |
 | **Container Image Sizes** | **`redirect-api`: 28.9 MB** / **`analytics-worker`: 33.1 MB** | Multi-stage `golang:1.26-alpine` → `gcr.io/distroless/static-debian12:nonroot` |
 | **Automated TDD Test Suite** | **7/7 packages passing** (`idgen`, `service`, `handler`, `analytics`, `metrics`, `infra`, `k8s`) | `go test -v ./...` |
+
+> For the full **Prometheus Metrics Catalog** (`redirect_latency_seconds`, `redirect_requests_total`, `redis_cache_hits_total`, `redis_cache_misses_total`, `etl_events_processed_total`, `etl_batches_flushed_total`, `etl_flush_duration_seconds`), PromQL queries, SLOs, and reproduction commands, see [`docs/METRICS.md`](./docs/METRICS.md).
 
 ---
 
